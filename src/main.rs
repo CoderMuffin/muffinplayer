@@ -1,12 +1,36 @@
+//#![windows_subsystem = "windows"]
+
 use std::path::PathBuf;
 use std::time::Duration;
 
-use iced::widget::{Button, Text, button, column, mouse_area, row, scrollable, slider, text};
+use iced::widget::{
+    Button, Text, button, column, container, mouse_area, row, scrollable, slider, stack, text,
+};
 use iced::window::icon;
-use iced::{Background, Border, Color, Element, Font, Length, Padding, Task, alignment, window};
+use iced::{Background, Border, Element, Font, Length, Padding, Task, alignment, color, window};
 use rand::prelude::*;
 use rfd::{AsyncFileDialog, FileHandle};
 use rodio::Source;
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Queue(Vec<PathBuf>),
+    PickerDone(Option<Vec<FileHandle>>),
+    Pause,
+    Resume,
+    Tick,
+    Open,
+    SkipNext,
+    SkipPrevious,
+    SetSeekTarget(f64),
+    Seek,
+    Remove(usize),
+    PlayStart,
+    Shuffle,
+    JumpTo(usize),
+    Clear,
+    DismissError,
+}
 
 pub struct MuffinPlayer {
     #[allow(dead_code)]
@@ -19,12 +43,14 @@ pub struct MuffinPlayer {
     duration: Option<Duration>,
 
     seek_target: Option<f64>,
+
+    error_toast: Option<String>,
 }
 
 impl MuffinPlayer {
     pub fn new() -> MuffinPlayer {
-        let mut handle = rodio::DeviceSinkBuilder::open_default_sink()
-            .expect("open default audio stream");
+        let mut handle =
+            rodio::DeviceSinkBuilder::open_default_sink().expect("open default audio stream");
         handle.log_on_drop(false);
         let player = rodio::Player::connect_new(&handle.mixer());
 
@@ -35,25 +61,14 @@ impl MuffinPlayer {
             queue_position: None,
             duration: None,
             seek_target: None,
+            error_toast: None,
         }
     }
 
     fn next_position(&mut self) -> Option<usize> {
         match self.queue_position {
-            Some(i) => {
-                if i + 1 < self.queue.len() {
-                    Some(i + 1)
-                } else {
-                    None
-                }
-            }
-            None => {
-                if self.queue.len() == 0 {
-                    None
-                } else {
-                    Some(0)
-                }
-            }
+            Some(i) => (self.queue.len() > i + 1).then_some(i + 1),
+            None => (self.queue.len() > 0).then_some(0),
         }
     }
 
@@ -62,6 +77,13 @@ impl MuffinPlayer {
             Some(0) | None => None,
             Some(i) => Some(i - 1),
         }
+    }
+
+    fn open_source(
+        path: &std::path::Path,
+    ) -> Result<rodio::Decoder<std::io::BufReader<std::fs::File>>, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("{e} (fs)"))?;
+        rodio::Decoder::try_from(file).map_err(|e| format!("{e} (rodio)"))
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -83,8 +105,17 @@ impl MuffinPlayer {
                 if let Some(qp) = self.queue_position
                     && let Some(path) = self.queue.get(qp)
                 {
-                    let file = std::fs::File::open(path).unwrap();
-                    let source = rodio::Decoder::try_from(file).unwrap();
+                    let source = match Self::open_source(path) {
+                        Ok(source) => source,
+                        Err(e) => {
+                            self.error_toast = Some(e);
+                            return Task::done(if self.queue.len() > 1 {
+                                Message::SkipNext
+                            } else {
+                                Message::Pause
+                            });
+                        }
+                    };
 
                     self.duration = source.total_duration();
                     self.queue_position = Some(qp);
@@ -110,7 +141,7 @@ impl MuffinPlayer {
                 if let Some(time) = self.seek_target.take() {
                     self.player
                         .try_seek(Duration::from_secs(time as u64))
-                        .unwrap_or_else(|e| eprintln!("{e}"))
+                        .unwrap_or_else(|error| self.error_toast = Some(error.to_string()));
                 }
             }
             Message::Open => {
@@ -157,6 +188,7 @@ impl MuffinPlayer {
                 self.queue.clear();
                 return Task::done(Message::PlayStart);
             }
+            Message::DismissError => self.error_toast = None,
         }
 
         Task::none()
@@ -166,79 +198,101 @@ impl MuffinPlayer {
         let position_secs = self.player.get_pos().as_secs();
         let duration_secs = self.duration.map(|d| d.as_secs());
 
-        column![
-            scrollable(
-                column(self.queue.iter().enumerate().map(|(i, item)| {
-                    row![
-                        mouse_area(
-                            text!("{}", item.to_string_lossy())
-                                .width(Length::Fill)
-                                .style(move |theme: &iced::Theme| text::Style {
-                                    color: Some(if self.queue_position.is_some_and(|qp| qp == i) {
-                                        theme.palette().primary
-                                    } else {
-                                        theme.palette().text
+        stack![
+            column![
+                scrollable(
+                    column(self.queue.iter().enumerate().map(|(i, item)| {
+                        row![
+                            mouse_area(
+                                text!("{}", item.to_string_lossy())
+                                    .width(Length::Fill)
+                                    .style(move |theme: &iced::Theme| text::Style {
+                                        color: Some(
+                                            if self.queue_position.is_some_and(|qp| qp == i) {
+                                                theme.palette().primary
+                                            } else {
+                                                theme.palette().text
+                                            }
+                                        )
                                     })
-                                })
-                        )
-                        .on_press(Message::JumpTo(i)),
-                        icon_button("delete").on_press(Message::Remove(i))
-                    ]
-                    .into()
-                }))
-                .padding(Padding::new(0.0).right(8))
-            )
-            .height(Length::Fill)
-            .width(Length::Fill),
-            row![
-                icon_button("queue_music").on_press(Message::Open),
-                icon_button("shuffle").on_press(Message::Shuffle),
-                icon_button("delete_forever").on_press(Message::Clear),
-            ],
-            text!(
-                "{}",
-                self.queue_position
-                    .map_or("Nothing playing".into(), |qp| self.queue[qp]
-                        .to_string_lossy())
-            ),
-            row![
-                icon_button("skip_previous").on_press(Message::SkipPrevious),
-                icon_button(if self.player.is_paused() {
-                    "play_circle"
-                } else {
-                    "pause_circle"
-                })
-                .on_press(if self.player.is_paused() {
-                    Message::Resume
-                } else {
-                    Message::Pause
-                }),
-                icon_button("skip_next").on_press(Message::SkipNext)
-            ]
-            .align_y(alignment::Vertical::Center),
-            row![
-                match duration_secs {
-                    Some(_) => text!("{}:{:02}", position_secs / 60, position_secs % 60),
-                    None => text("--:--"),
-                },
-                slider(
-                    0.0..=duration_secs.unwrap_or(0) as f64,
-                    self.seek_target.unwrap_or(position_secs as f64),
-                    |value| { Message::SetSeekTarget(value) }
+                            )
+                            .on_press(Message::JumpTo(i)),
+                            icon_button("delete").on_press(Message::Remove(i))
+                        ]
+                        .into()
+                    }))
+                    .padding(Padding::new(0.0).right(8))
                 )
-                .on_release(Message::Seek),
-                match duration_secs {
-                    Some(duration_secs) =>
-                        text!("{}:{:02}", duration_secs / 60, duration_secs % 60),
-                    None => text("--:--"),
-                }
+                .height(Length::Fill)
+                .width(Length::Fill),
+                row![
+                    icon_button("queue_music").on_press(Message::Open),
+                    icon_button("shuffle").on_press(Message::Shuffle),
+                    icon_button("delete_forever").on_press(Message::Clear),
+                ],
+                text!(
+                    "{}",
+                    self.queue_position
+                        .map_or("Nothing playing".into(), |qp| self.queue[qp]
+                            .to_string_lossy())
+                ),
+                row![
+                    icon_button("skip_previous").on_press(Message::SkipPrevious),
+                    icon_button(if self.player.is_paused() {
+                        "play_circle"
+                    } else {
+                        "pause_circle"
+                    })
+                    .on_press(if self.player.is_paused() {
+                        Message::Resume
+                    } else {
+                        Message::Pause
+                    }),
+                    icon_button("skip_next").on_press(Message::SkipNext)
+                ]
+                .align_y(alignment::Vertical::Center),
+                row![
+                    match duration_secs {
+                        Some(_) => text!("{}:{:02}", position_secs / 60, position_secs % 60),
+                        None => text("--:--"),
+                    },
+                    slider(
+                        0.0..=duration_secs.unwrap_or(0) as f64,
+                        self.seek_target.unwrap_or(position_secs as f64),
+                        |value| { Message::SetSeekTarget(value) }
+                    )
+                    .on_release(Message::Seek),
+                    match duration_secs {
+                        Some(duration_secs) =>
+                            text!("{}:{:02}", duration_secs / 60, duration_secs % 60),
+                        None => text("--:--"),
+                    }
+                ]
+                .align_y(alignment::Vertical::Center)
+                .spacing(10)
             ]
-            .align_y(alignment::Vertical::Center)
-            .spacing(10)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(alignment::Horizontal::Center)
+            .padding(10),
+            self.error_toast.as_ref().map(|message| container(
+                button(text!("Error: {}", message))
+                    .on_press(Message::DismissError)
+                    .style(|_, _| {
+                        button::Style {
+                            background: Some(Background::Color(color!(0x993344, 0.8))),
+                            text_color: color!(0xffffff),
+                            border: Border::default().rounded(8),
+                            ..Default::default()
+                        }
+                    })
+            )
+            .align_right(Length::Fill)
+            .align_top(Length::Fill)
+            .padding(10))
         ]
+        .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(alignment::Horizontal::Center)
-        .padding(10)
         .into()
     }
 
@@ -249,25 +303,6 @@ impl MuffinPlayer {
     pub fn subscription(&self) -> iced::Subscription<Message> {
         iced::time::every(Duration::from_millis(100)).map(|_| Message::Tick)
     }
-}
-
-#[derive(Clone, Debug)]
-pub enum Message {
-    Queue(Vec<PathBuf>),
-    PickerDone(Option<Vec<FileHandle>>),
-    Pause,
-    Resume,
-    Tick,
-    Open,
-    SkipNext,
-    SkipPrevious,
-    SetSeekTarget(f64),
-    Seek,
-    Remove(usize),
-    PlayStart,
-    Shuffle,
-    JumpTo(usize),
-    Clear,
 }
 
 fn icon(name: &'static str) -> Text<'static> {
@@ -286,19 +321,9 @@ fn icon_button(name: &'static str) -> Button<'static, Message> {
         .style(|theme, status| button::Style {
             background: match status {
                 button::Status::Active => None,
-                button::Status::Pressed => Some(Background::Color(Color {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.1,
-                })),
+                button::Status::Pressed => Some(Background::Color(color!(0xffffff, 0.1))),
                 button::Status::Disabled | button::Status::Hovered => {
-                    Some(Background::Color(Color {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.2,
-                    }))
+                    Some(Background::Color(color!(0xffffff, 0.2)))
                 }
             },
             text_color: theme.palette().text,

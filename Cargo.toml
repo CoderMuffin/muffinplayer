@@ -6,5 +6,5 @@ edition = "2024"
 [dependencies]
 iced = { version = "0.14.0", features = ["tokio", "image"] }
 rand = "0.10.0"
-rfd = "0.17.2"
-rodio = "0.22.2"
+rfd = "0.18.0"
+rodio = { version = "0.23.0", features = ["symphonia-all"] }
