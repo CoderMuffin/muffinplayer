@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::widget::{
-    Button, Text, button, column, container, mouse_area, row, scrollable, slider, stack, text,
+    Button, Text, button, column, container, mouse_area, row, rule, scrollable, slider, stack, text,
 };
 use iced::window::icon;
 use iced::{Background, Border, Element, Font, Length, Padding, Task, alignment, color, window};
@@ -221,60 +221,62 @@ impl MuffinPlayer {
                         ]
                         .into()
                     }))
-                    .padding(Padding::new(0.0).right(8))
+                    .padding(Padding::new(10.0).right(8))
                 )
                 .height(Length::Fill)
                 .width(Length::Fill),
-                row![
-                    icon_button("queue_music").on_press(Message::Open),
-                    icon_button("shuffle").on_press(Message::Shuffle),
-                    icon_button("delete_forever").on_press(Message::Clear),
-                ],
-                text!(
-                    "{}",
-                    self.queue_position
-                        .map_or("Nothing playing".into(), |qp| self.queue[qp]
-                            .to_string_lossy())
-                ),
-                row![
-                    icon_button("skip_previous").on_press(Message::SkipPrevious),
-                    icon_button(if self.player.is_paused() {
-                        "play_circle"
-                    } else {
-                        "pause_circle"
-                    })
-                    .on_press(if self.player.is_paused() {
-                        Message::Resume
-                    } else {
-                        Message::Pause
-                    }),
-                    icon_button("skip_next").on_press(Message::SkipNext)
+                rule::horizontal(1),
+                column![
+                    row![
+                        icon_button("queue_music").on_press(Message::Open),
+                        icon_button("shuffle").on_press(Message::Shuffle),
+                        icon_button("delete_forever").on_press(Message::Clear),
+                    ]
+                    .spacing(10),
+                    text!(
+                        "{}",
+                        self.queue_position
+                            .map_or("Nothing playing".into(), |qp| self.queue[qp]
+                                .to_string_lossy())
+                    ),
+                    row![
+                        icon_button("skip_previous").on_press(Message::SkipPrevious),
+                        icon_button(if self.player.is_paused() {
+                            "play_circle"
+                        } else {
+                            "pause_circle"
+                        })
+                        .on_press(if self.player.is_paused() {
+                            Message::Resume
+                        } else {
+                            Message::Pause
+                        }),
+                        icon_button("skip_next").on_press(Message::SkipNext),
+                        match duration_secs {
+                            Some(_) => text!("{}:{:02}", position_secs / 60, position_secs % 60),
+                            None => text("--:--"),
+                        },
+                        slider(
+                            0.0..=duration_secs.unwrap_or(0) as f64,
+                            self.seek_target.unwrap_or(position_secs as f64),
+                            |value| { Message::SetSeekTarget(value) }
+                        )
+                        .on_release(Message::Seek),
+                        match duration_secs {
+                            Some(duration_secs) =>
+                                text!("{}:{:02}", duration_secs / 60, duration_secs % 60),
+                            None => text("--:--"),
+                        }
+                    ]
+                    .align_y(alignment::Vertical::Center)
+                    .spacing(10)
                 ]
-                .align_y(alignment::Vertical::Center),
-                row![
-                    match duration_secs {
-                        Some(_) => text!("{}:{:02}", position_secs / 60, position_secs % 60),
-                        None => text("--:--"),
-                    },
-                    slider(
-                        0.0..=duration_secs.unwrap_or(0) as f64,
-                        self.seek_target.unwrap_or(position_secs as f64),
-                        |value| { Message::SetSeekTarget(value) }
-                    )
-                    .on_release(Message::Seek),
-                    match duration_secs {
-                        Some(duration_secs) =>
-                            text!("{}:{:02}", duration_secs / 60, duration_secs % 60),
-                        None => text("--:--"),
-                    }
-                ]
-                .align_y(alignment::Vertical::Center)
-                .spacing(10)
+                .align_x(alignment::Horizontal::Center)
+                .padding(10)
             ]
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_x(alignment::Horizontal::Center)
-            .padding(10),
+            .align_x(alignment::Horizontal::Center),
             self.error_toast.as_ref().map(|message| container(
                 button(text!("Error: {}", message))
                     .on_press(Message::DismissError)
